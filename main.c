@@ -2,6 +2,7 @@
 #include <linux/kvm_types.h>
 #include <linux/kvm_host.h>
 #include <linux/delay.h>
+#include <linux/sched.h>
 #include <asm/kvm_host.h>
 #include <asm/svm.h>
 #include "kallsyms.c"
@@ -33,6 +34,10 @@ module_exit(vmhook_fini);
 #define TS_NONE       0
 #define TS_FULL       1  /* CPUID/WBINVD/etc — accumulate full exit time */
 #define TS_RDTSC      2  /* RDTSC — accumulate exit time minus native cost */
+
+static int target_pid;
+module_param(target_pid, int, 0644);
+MODULE_PARM_DESC(target_pid, "QEMU PID to target (0 = all VMs)");
 
 static bool shutting_down;
 
@@ -80,11 +85,16 @@ DEFINE_STATIC_FUNCTION_HOOK(int, svm_vcpu_run, struct kvm_vcpu *vcpu,
 			    bool spec_ctrl_intercepted)
 {
 	DEFINE_ORIGINAL(svm_vcpu_run);
-	struct vcpu_timing_info *info = get_timing_info(vcpu);
+	struct vcpu_timing_info *info;
 	void *vmcb;
 	u32 *intercepts;
 	int ts;
 	u64 now;
+
+	if (target_pid && current->tgid != target_pid)
+		return orig_fn(vcpu, spec_ctrl_intercepted);
+
+	info = get_timing_info(vcpu);
 
 	if (READ_ONCE(shutting_down)) {
 		vmcb = get_vmcb(vcpu);
@@ -138,9 +148,15 @@ DEFINE_STATIC_FUNCTION_HOOK(int, svm_handle_exit, struct kvm_vcpu *vcpu,
 			    int exit_fastpath)
 {
 	DEFINE_ORIGINAL(svm_handle_exit);
-	struct vcpu_timing_info *info = get_timing_info(vcpu);
-	void *vmcb = get_vmcb(vcpu);
+	struct vcpu_timing_info *info;
+	void *vmcb;
 	u64 exit_code, now, exit_duration, adjusted;
+
+	if (target_pid && current->tgid != target_pid)
+		return orig_fn(vcpu, exit_fastpath);
+
+	info = get_timing_info(vcpu);
+	vmcb = get_vmcb(vcpu);
 
 	if (!vmcb)
 		return orig_fn(vcpu, exit_fastpath);
@@ -170,28 +186,32 @@ DEFINE_STATIC_FUNCTION_HOOK(int, svm_handle_exit, struct kvm_vcpu *vcpu,
 DEFINE_STATIC_FUNCTION_HOOK(int, kvm_emulate_cpuid, struct kvm_vcpu *vcpu)
 {
 	DEFINE_ORIGINAL(kvm_emulate_cpuid);
-	get_timing_info(vcpu)->timing_sensitive = TS_FULL;
+	if (!target_pid || current->tgid == target_pid)
+		get_timing_info(vcpu)->timing_sensitive = TS_FULL;
 	return orig_fn(vcpu);
 }
 
 DEFINE_STATIC_FUNCTION_HOOK(int, kvm_emulate_wbinvd, struct kvm_vcpu *vcpu)
 {
 	DEFINE_ORIGINAL(kvm_emulate_wbinvd);
-	get_timing_info(vcpu)->timing_sensitive = TS_FULL;
+	if (!target_pid || current->tgid == target_pid)
+		get_timing_info(vcpu)->timing_sensitive = TS_FULL;
 	return orig_fn(vcpu);
 }
 
 DEFINE_STATIC_FUNCTION_HOOK(int, kvm_emulate_xsetbv, struct kvm_vcpu *vcpu)
 {
 	DEFINE_ORIGINAL(kvm_emulate_xsetbv);
-	get_timing_info(vcpu)->timing_sensitive = TS_FULL;
+	if (!target_pid || current->tgid == target_pid)
+		get_timing_info(vcpu)->timing_sensitive = TS_FULL;
 	return orig_fn(vcpu);
 }
 
 DEFINE_STATIC_FUNCTION_HOOK(int, kvm_emulate_invd, struct kvm_vcpu *vcpu)
 {
 	DEFINE_ORIGINAL(kvm_emulate_invd);
-	get_timing_info(vcpu)->timing_sensitive = TS_FULL;
+	if (!target_pid || current->tgid == target_pid)
+		get_timing_info(vcpu)->timing_sensitive = TS_FULL;
 	return orig_fn(vcpu);
 }
 

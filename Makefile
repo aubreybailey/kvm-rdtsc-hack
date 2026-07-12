@@ -16,7 +16,14 @@ install:
 	depmod -a
 
 load:
-	insmod kvm-rdtsc.ko constant_tsc_offset=1600
+	@PID=$$(pgrep -f 'qemu.*win11' | head -1); \
+	if [ -n "$$PID" ]; then \
+		echo "Loading with target_pid=$$PID (win11)"; \
+		insmod kvm-rdtsc.ko target_pid=$$PID; \
+	else \
+		echo "win11 not running, loading for all VMs"; \
+		insmod kvm-rdtsc.ko; \
+	fi
 
 unload:
 	rmmod kvm-rdtsc
